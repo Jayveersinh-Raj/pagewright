@@ -1,16 +1,56 @@
-# Pagewright
+<p align="center">
+  <img src="pagewright/static/mark.svg" alt="Pagewright logo" width="96">
+</p>
 
-A PDF editor that runs on your own computer, in the browser. No page, file size or hourly caps, and nothing is uploaded anywhere.
+<h1 align="center">Pagewright</h1>
 
-## Start it
+<p align="center">A PDF editor that runs on your own computer, in the browser.<br>No page, file size or hourly caps, and nothing is uploaded anywhere.</p>
 
-Double-click `start.bat`, or:
+## Set it up
+
+You need [Python](https://www.python.org/downloads/) 3.10 or later and [Git](https://git-scm.com/downloads). The first install downloads about 100 MB, so it can take a few minutes.
+
+### Windows
+
+Get the code:
 
 ```powershell
+git clone https://github.com/Jayveersinh-Raj/pagewright.git
+cd pagewright
+```
+
+Then double-click `start.bat` in that folder. It installs what is needed the first time, and starts the app. To do the same by hand:
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
 .venv\Scripts\python run.py
 ```
 
-It opens http://localhost:8765. To use another port, add it to the end: `run.py 9000`. The first run of `start.bat` installs what it needs, which requires Python 3.10 or later and an internet connection.
+### macOS and Linux
+
+Not tested yet. New text uses the PDF standard fonts when the Windows ones are missing, so it may look slightly different once saved.
+
+```bash
+git clone https://github.com/Jayveersinh-Raj/pagewright.git
+cd pagewright
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python run.py
+```
+
+### Using it
+
+The app opens at http://localhost:8765. Press Ctrl+C in its window to stop it.
+
+| To do this | Run |
+| --- | --- |
+| Start it again later | `start.bat`, or `.venv\Scripts\python run.py` |
+| Use another port | `.venv\Scripts\python run.py 9000` |
+| Start without opening the browser | `.venv\Scripts\python run.py --no-browser` |
+| Get the latest version | `git pull`, then `.venv\Scripts\python -m pip install -r requirements.txt` |
+
+There are no keys or settings to configure. If you ever add a `.env` file, Git ignores it.
 
 ## What it does
 
@@ -51,5 +91,9 @@ Run the tests:
 ```powershell
 .venv\Scripts\python -m unittest discover tests
 ```
+
+## Logo and licences
+
+The logo and icons were drawn from scratch for this project and use no third-party artwork.
 
 PyMuPDF, which does the PDF work, is licensed under the AGPL. That is fine for personal use, but offering this to others as a closed-source product or service needs a commercial licence from Artifex.
