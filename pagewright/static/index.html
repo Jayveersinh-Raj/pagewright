@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pagewright</title>
+<link rel="icon" href="/static/mark.svg">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body data-view="start">
+
+<main id="start">
+  <div class="intro">
+    <p class="brand"><img src="/static/mark.svg" alt=""> Pagewright</p>
+    <h1>Fix the PDF you already have.</h1>
+    <p>Rewrite its text, fill and build forms, sign, mark up and rearrange pages. Files stay on this computer, with no page, size or hourly caps.</p>
+  </div>
+  <div class="sheet-drop">
+    <label class="btn primary big">Open a PDF<input type="file" id="openfile" accept="application/pdf,.pdf"></label>
+    <button class="btn big" id="blank">Start with a blank page</button>
+    <p class="hint">You can also drop a PDF anywhere in this window.</p>
+  </div>
+</main>
+
+<div id="editor">
+  <header id="top">
+    <button id="home" title="Back to start"><img src="/static/mark.svg" alt="Pagewright"></button>
+    <input id="name" type="text" aria-label="Document name" spellcheck="false">
+    <div class="cluster">
+      <button id="undo" title="Undo (Ctrl+Z)" aria-label="Undo"></button>
+      <button id="redo" title="Redo (Ctrl+Y)" aria-label="Redo"></button>
+    </div>
+    <div class="cluster">
+      <button id="zoomout" title="Zoom out" aria-label="Zoom out"></button>
+      <button id="zoom" title="Fit to width">100%</button>
+      <button id="zoomin" title="Zoom in" aria-label="Zoom in"></button>
+    </div>
+    <label class="check" title="Turns form fields into plain page content so they can no longer be changed"><input type="checkbox" id="flatten"> Lock form fields</label>
+    <button id="save" class="btn primary" title="Save (Ctrl+S)">Save PDF</button>
+  </header>
+  <nav id="rail" aria-label="Tools"></nav>
+  <aside id="side" aria-label="Document"></aside>
+  <div id="canvas">
+    <div id="find" hidden></div>
+    <div id="pages"></div>
+  </div>
+  <aside id="inspector" aria-label="Options"></aside>
+</div>
+
+<div id="toast" role="status"></div>
+<script type="module" src="/static/main.js"></script>
+</body>
+</html>
