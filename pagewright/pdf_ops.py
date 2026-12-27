@@ -82,8 +82,8 @@ def _redact(page, rects, fill=False, **modes):
             page.insert_link(link)
 
 
-def prepare(doc, index, rot=0, erase=(), erase_images=(), del_annots=()):
-    """Rotate a page and strip the text and images the user has edited or removed."""
+def prepare(doc, index, rot=0, erase=(), erase_images=(), del_annots=(), erase_art=()):
+    """Rotate a page and strip the text, images and shapes the user has edited or removed."""
     page = doc[index]
     if rot % 360:
         page.set_rotation(rot % 360)
@@ -94,14 +94,17 @@ def prepare(doc, index, rot=0, erase=(), erase_images=(), del_annots=()):
             page.delete_annot(page.load_annot(xref))
     for xref in erase_images:
         _remove_image(doc, page, int(xref))
+    if erase_art:
+        _redact(page, [_grow(r) for r in erase_art], images=fitz.PDF_REDACT_IMAGE_NONE,
+                graphics=fitz.PDF_REDACT_LINE_ART_REMOVE_IF_COVERED, text=fitz.PDF_REDACT_TEXT_NONE)
     if erase:
         _redact(page, erase, images=fitz.PDF_REDACT_IMAGE_NONE,
                 graphics=fitz.PDF_REDACT_LINE_ART_NONE, text=fitz.PDF_REDACT_TEXT_REMOVE)
     return page
 
 
-def render(doc, index, scale, rot=0, erase=(), erase_images=(), del_annots=()):
-    page = prepare(doc, index, rot, erase, erase_images, del_annots)
+def render(doc, index, scale, rot=0, erase=(), erase_images=(), del_annots=(), erase_art=()):
+    page = prepare(doc, index, rot, erase, erase_images, del_annots, erase_art)
     # The editor shows live inputs for these, so leave their printed look out.
     live = [w.xref for w in page.widgets() if WIDGET_TYPES.get(w.field_type) not in ("signature", "button", None)]
     if live:
@@ -117,26 +120,40 @@ def page_info(doc, index, rot=0):
     page = prepare(doc, index, rot)
     xrefs = fonts.font_xrefs(page)
     runs = []
+    # Drawing order, so the editor knows which text is printed on top of a shape or image.
+    order = {(round(c[2][0], 1), round(c[2][1], 1)): t["seqno"] for t in page.get_texttrace() for c in t["chars"]}
     flags = fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES & ~fitz.TEXT_PRESERVE_LIGATURES
-    for block in page.get_text("dict", flags=flags)["blocks"]:
+    for block in page.get_text("rawdict", flags=flags)["blocks"]:
         for line in block.get("lines", []):
             if abs(line["dir"][0] - 1) > 0.001:
                 continue  # sideways text is displayed but not editable in place
-            prev = None
+            prev, gap, gap_width = None, "", 0
             for s in line["spans"]:
+                s["text"] = "".join(c["c"] for c in s["chars"])
+                # Widths of letters and of spaces, without any extra spacing between them.
+                ink = sum(c["bbox"][2] - c["bbox"][0] for c in s["chars"] if c["c"].strip())
+                blank = sum(c["bbox"][2] - c["bbox"][0] for c in s["chars"] if not c["c"].strip())
                 if s.get("alpha", 255) == 0:
                     continue
                 style = (s["font"], round(s["size"], 1), s["color"])
-                if prev and prev["_style"] == style and s["bbox"][0] - prev["box"][2] < s["size"] * 0.6:
-                    prev["t"] += s["text"]
-                    prev["box"][2] = s["bbox"][2]
-                    continue
                 if not s["text"].strip():
-                    prev = None
+                    # Some programs set spaces in another font; that must not split a line.
+                    if prev:
+                        gap, gap_width = gap + s["text"], gap_width + blank
                     continue
+                reach = s["size"] * 0.6 * (1 + len(gap))
+                if prev and prev["_style"] == style and s["bbox"][0] - prev["box"][2] < reach:
+                    prev["t"] += gap + s["text"]
+                    prev["ink"] += ink
+                    prev["blank"] += gap_width + blank
+                    prev["box"][2] = s["bbox"][2]
+                    gap, gap_width = "", 0
+                    continue
+                gap, gap_width = "", 0
                 font = s["font"]
                 prev = {
-                    "_style": style, "t": s["text"], "x": s["origin"][0], "y": s["origin"][1],
+                    "_style": style, "t": s["text"], "ink": ink, "blank": blank,
+                    "x": s["chars"][0]["origin"][0], "y": s["chars"][0]["origin"][1],
                     "box": list(s["bbox"]), "size": round(s["size"], 2), "color": "#%06x" % s["color"],
                     "bold": fonts.is_bold(font, s["flags"]), "italic": fonts.is_italic(font, s["flags"]),
                     "family": fonts.guess_family(font, s["flags"]), "fx": xrefs.get(font),
@@ -151,13 +168,17 @@ def page_info(doc, index, rot=0):
         r["strip"] = [round(v, 2) for v in
                       (x0 + pad, r["y"] - r["size"] * 0.30, x1 - pad, r["y"] - r["size"] * 0.18)]
         r["box"] = [round(v, 2) for v in r["box"]]
+        r["ink"], r["blank"] = round(r["ink"], 2), round(r["blank"], 2)
+        r["z"] = order.get((round(r["x"], 1), round(r["y"], 1)), -1)
         r["x"], r["y"] = round(r["x"], 2), round(r["y"], 2)
 
     images = []
+    painted = [(n, box) for n, (kind, box, *_) in enumerate(page.get_bboxlog()) if "image" in kind]
     for im in page.get_image_info(xrefs=True):
         box = fitz.Rect(im["bbox"]) & page.rect
         if im["xref"] and not box.is_empty and box.width > 4 and box.height > 4:
-            images.append({"xref": im["xref"], "box": [round(v, 2) for v in im["bbox"]]})
+            z = max((n for n, b in painted if max(abs(p - q) for p, q in zip(b, im["bbox"])) < 1), default=0)
+            images.append({"xref": im["xref"], "box": [round(v, 2) for v in im["bbox"]], "z": z})
 
     links = []
     for l in page.get_links():
@@ -172,12 +193,86 @@ def page_info(doc, index, rot=0):
 
     return {
         "w": round(page.rect.width, 2), "h": round(page.rect.height, 2), "runs": runs, "images": images,
-        "links": links, "widgets": [_widget_info(i, w) for i, w in enumerate(page.widgets())],
+        "art": _art_boxes(page), "links": links, "widgets": [_widget_info(i, w) for i, w in enumerate(page.widgets())],
         "words": [[round(v, 1) for v in w[:4]] + [w[5] * 10000 + w[6]] for w in page.get_text("words")],
         "annots": [{"i": i, "type": a.type[1], "box": [round(v, 2) for v in a.rect],
                     "text": a.info.get("content", "")}
                    for i, a in enumerate(page.annots()) if a.type[1] not in ("Popup", "Widget", "Link")],
     }
+
+
+def _grow(box):
+    return fitz.Rect(box) + (-0.5, -0.5, 0.5, 0.5)
+
+
+def _drawings(page):
+    """Vector shapes on a page with the box each really covers, line thickness included."""
+    out = []
+    for g in page.get_drawings():
+        if g["type"] not in ("f", "s", "fs"):
+            continue
+        pad = (g.get("width") or 0) / 2 if "s" in g["type"] else 0
+        r = g["rect"]
+        out.append((fitz.Rect(r.x0 - pad, r.y0 - pad, r.x1 + pad, r.y1 + pad), g))
+    return out
+
+
+def _art_boxes(page):
+    """Clickable boxes for the shapes on a page, largest first."""
+    limit = page.rect.width * page.rect.height * 0.5
+    found = []
+    for box, g in _drawings(page):
+        if box.width * box.height > limit or not box.intersects(page.rect):
+            continue
+        # Text turned into outlines: many small curves in a short, wide strip.
+        letters = "f" in g["type"] and len(g["items"]) >= 40 and box.width > 3 * box.height and box.height < 80
+        last = found[-1] if found else None
+        if last and max(abs(a - b) for a, b in zip(last["r"], box)) < 1:
+            last["r"] |= box  # the fill and outline of one shape
+            last["z"] = g["seqno"]
+            last["hollow"] = last["hollow"] and g["type"] == "s"
+        elif (letters and last and last["letters"] and last["fill"] == g.get("fill")
+              and abs(last["r"].y0 - box.y0) < box.height * 0.3 and abs(last["r"].y1 - box.y1) < box.height * 0.3
+              and -1 < box.x0 - last["r"].x1 < box.height * 1.5):
+            last["r"] |= box  # the next words on the same outlined line
+            last["z"] = g["seqno"]
+        else:
+            found.append({"r": box, "letters": letters, "hollow": g["type"] == "s", "fill": g.get("fill"),
+                          "z": g["seqno"]})
+    found = found[:1500]
+    found.sort(key=lambda f: -f["r"].width * f["r"].height)
+    return [{"box": [round(v, 2) for v in f["r"]], "letters": f["letters"], "hollow": f["hollow"],
+             "z": f["z"]} for f in found]
+
+
+def _hex(color):
+    return None if color is None else "#%02x%02x%02x" % tuple(round(v * 255) for v in color)
+
+
+def lift_art(doc, index, rot, box, erased=()):
+    """The shapes inside a box as editable parts, measured from its corner."""
+    page = prepare(doc, index, rot, erase_art=erased)
+    area = _grow(box)
+    parts = []
+    for r, g in _drawings(page):
+        if not (area.x0 <= r.x0 and area.y0 <= r.y0 and r.x1 <= area.x1 and r.y1 <= area.y1):
+            continue
+        ops = []
+        for kind, *pts in g["items"]:
+            if kind == "re":
+                kind, pts = "q", [pts[0].tl, pts[0].tr, pts[0].br, pts[0].bl]
+            elif kind == "qu":
+                kind, pts = "q", [pts[0].ul, pts[0].ur, pts[0].lr, pts[0].ll]
+            ops.append([kind] + [round(v, 3) for p in pts for v in (p[0] - box[0], p[1] - box[1])])
+        line = "s" in g["type"]
+        opacity = [v for v in (g.get("fill_opacity"), g.get("stroke_opacity")) if v is not None]
+        parts.append({"ops": ops, "fill": _hex(g.get("fill")) if "f" in g["type"] else None,
+                      "stroke": _hex(g.get("color")) if line else None, "width": (g.get("width") or 0.5) if line else 0,
+                      "opacity": min(opacity, default=1), "evenodd": bool(g.get("even_odd")),
+                      "close": bool(g.get("closePath")) or all(o[0] == "q" for o in ops)})
+    if not parts:
+        raise ValueError("That shape could not be picked up.")
+    return parts
 
 
 def _widget_info(i, w):
@@ -195,6 +290,19 @@ def _widget_info(i, w):
         info["multiline"] = bool(w.field_flags & fitz.PDF_TX_FIELD_IS_MULTILINE)
         info["max"] = w.text_maxlen or 0
     return info
+
+
+def grab_images(doc, index, rot, xrefs, box):
+    """Images stacked in the same place, combined into one PNG."""
+    layers = [grab_image(doc, index, 0 if n else rot, x, box) for n, x in enumerate(xrefs)]
+    if len(layers) == 1:
+        return layers[0]
+    first = fitz.Pixmap(layers[0])
+    tmp = fitz.open()
+    pg = tmp.new_page(width=first.width, height=first.height)
+    for data in layers:
+        pg.insert_image(pg.rect, stream=data, keep_proportion=False)
+    return pg.get_pixmap(alpha=True).tobytes("png")
 
 
 def grab_image(doc, index, rot, xref, box):
@@ -270,13 +378,14 @@ class Exporter:
 
     def _edit_page(self, doc, i, p):
         objects = p.get("objects") or []
-        if not (objects or p.get("rot") or p.get("erase") or p.get("eraseImages")
+        if not (objects or p.get("rot") or p.get("erase") or p.get("eraseImages") or p.get("eraseArt")
                 or p.get("delAnnots") or p.get("widgets")):
             return
         erase_images = list(p.get("eraseImages") or [])
         if erase_images and not p["_native"]:
             erase_images = self._translate_images(doc, i, p, erase_images)
-        page = prepare(doc, i, p.get("rot", 0), p.get("erase") or (), erase_images, p.get("delAnnots") or ())
+        page = prepare(doc, i, p.get("rot", 0), p.get("erase") or (), erase_images, p.get("delAnnots") or (),
+                       p.get("eraseArt") or ())
         self._existing_widgets(page, p.get("widgets") or {})
         covers = [o for o in objects if o["type"] == "whiteout" and o.get("redact")]
         for o in covers:
@@ -400,10 +509,15 @@ class Exporter:
 
         def draw(pg, dx, dy):
             if plain:
-                tw = fitz.TextWriter(pg.rect)
+                stretch, spacing, word = o.get("sx") or 1, o.get("ls") or 0, o.get("ws") or 0
                 for l in lines:
-                    tw.append((dx + l["x"], dy + l["y"]), l["t"], font=font, fontsize=o["size"])
-                tw.write_text(pg, color=color)
+                    start = fitz.Point(dx + l["x"], dy + l["y"])
+                    tw = fitz.TextWriter(pg.rect)
+                    x = start.x
+                    for piece in l["t"] if spacing or word else [l["t"]]:
+                        tw.append((x, start.y), piece, font=font, fontsize=o["size"])
+                        x += font.text_length(piece, o["size"]) + (spacing + (word if piece == " " else 0)) / stretch
+                    tw.write_text(pg, color=color, morph=None if stretch == 1 else (start, fitz.Matrix(stretch, 1)))
             else:
                 for l in lines:
                     _shaped_line(pg, dx + l["x"], dy + l["y"], l["t"], o)
@@ -414,6 +528,27 @@ class Exporter:
         data = self.asset_bytes(o["asset"])
         self._placed(page, o, lambda pg, dx, dy: pg.insert_image(
             fitz.Rect(dx, dy, dx + o["w"], dy + o["h"]), stream=data, keep_proportion=False))
+
+    def _draw_art(self, page, o):
+        kx, ky = o["w"] / (o["vw"] or 1), o["h"] / (o["vh"] or 1)
+
+        def draw(pg, dx, dy):
+            for part in o["parts"]:
+                s = pg.new_shape()
+                for kind, *v in part["ops"]:
+                    pts = [fitz.Point(dx + v[i] * kx, dy + v[i + 1] * ky) for i in range(0, len(v), 2)]
+                    if kind == "l":
+                        s.draw_line(*pts)
+                    elif kind == "c":
+                        s.draw_bezier(*pts)
+                    else:
+                        s.draw_polyline(pts + pts[:1])
+                s.finish(color=rgb(part["stroke"]), fill=rgb(part["fill"]), width=part["width"],
+                         even_odd=part["evenodd"], closePath=part["close"],
+                         fill_opacity=part["opacity"], stroke_opacity=part["opacity"])
+                s.commit()
+
+        self._placed(page, o, draw)
 
     def _draw_whiteout(self, page, o):
         if not o.get("redact"):

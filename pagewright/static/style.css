@@ -125,7 +125,12 @@ input[type=range] { width: 100%; accent-color: var(--pick); }
 .sheet:is([data-tool=text], [data-tool=highlight], [data-tool=underline], [data-tool=strike]) { cursor: text; }
 .sheet:is([data-tool=select], [data-tool=image], [data-tool=sign], [data-tool=fill], [data-tool=editfields]) { cursor: default; }
 .hits b, .obj, .widget, .found, .frame { position: absolute; }
-[data-tool=text] .run:hover { outline: calc(1.5px * var(--px)) solid var(--pick); background: #6741d914; }
+:is([data-tool=text], [data-tool=select]) .run:hover, .art:hover { outline: calc(1.5px * var(--px)) solid var(--pick); background: #6741d914; }
+[data-tool=select] .hits :is(.run, .pic, .art) { cursor: move; }
+[data-tool=text] .art { cursor: pointer; }
+/* Only the line of an empty frame can be picked up, so what is inside it stays reachable. */
+.art.hollow { --t: calc(5px * var(--px)); clip-path: polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, var(--t) var(--t), calc(100% - var(--t)) var(--t), calc(100% - var(--t)) calc(100% - var(--t)), var(--t) calc(100% - var(--t)), var(--t) var(--t)); }
+.art.hollow:hover { background: #6741d966; }
 .pic, .annot { cursor: pointer; }
 .pic:hover, .annot:hover { outline: calc(2px * var(--px)) solid var(--pick); }
 
@@ -133,7 +138,7 @@ input[type=range] { width: 100%; accent-color: var(--pick); }
 .objs .obj { cursor: move; }
 [data-tool=text] .obj.text { cursor: text; }
 .draft { pointer-events: none; }
-.words { display: block; white-space: pre; line-height: 1.2; font-kerning: none; font-variant-ligatures: none; letter-spacing: 0; }
+.words { display: block; white-space: pre; line-height: 1.2; font-kerning: none; font-variant-ligatures: none; transform-origin: 0 0; }
 #canvas textarea.words { position: absolute; inset: 0 auto auto 0; padding: 0; margin: 0; border: 0; outline: 0; background: none; resize: none; overflow: hidden; user-select: text; }
 .obj > svg { position: absolute; inset: 0; overflow: visible; }
 .obj.image img { width: 100%; height: 100%; display: block; }

@@ -1,14 +1,17 @@
 """Font handling: system faces for new text, rebuilt embedded faces for edited text."""
 import io
+import logging
 import os
 from collections import defaultdict
-from functools import lru_cache
+from functools import lru_cache, partial
 
 import pymupdf as fitz
 from fontTools import subset
 from fontTools.fontBuilder import FontBuilder
 from fontTools.misc.psCharStrings import T2WidthExtractor
 from fontTools.ttLib import TTFont, newTable
+
+logging.getLogger("fontTools").setLevel(logging.ERROR)
 
 FONT_DIR = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
 
@@ -39,7 +42,8 @@ def guess_family(name, flags):
     for key, family in (
         ("georgia", "Georgia"), ("verdana", "Verdana"), ("calibri", "Calibri"), ("carlito", "Calibri"),
         ("trebuc", "Trebuchet MS"), ("cour", "Courier New"), ("mono", "Courier New"), ("consol", "Courier New"),
-        ("arial", "Arial"), ("helv", "Arial"), ("times", "Times New Roman"),
+        ("arial", "Arial"), ("helv", "Arial"), ("times", "Times New Roman"), ("sans", "Arial"),
+        ("serif", "Times New Roman"),
     ):
         if key in n:
             return family
@@ -121,7 +125,7 @@ def rebuild_embedded(doc, xref, max_pages=80):
     base, ext, _type, data = doc.extract_font(xref)
     if not data or ext not in EMBEDDED:
         return None
-    gids = {}
+    gids, seen = {}, []
     for page in doc.pages(0, min(len(doc), max_pages)):
         names = font_xrefs(page)
         wanted = [n for n, x in names.items() if x == xref]
@@ -132,18 +136,38 @@ def rebuild_embedded(doc, xref, max_pages=80):
                 for uni, gid, *_ in span["chars"]:
                     if uni >= 32 and gid > 0 and uni != 0xFFFD:
                         gids.setdefault(uni, gid)
+                if abs(span["dir"][0] - 1) < 0.001:
+                    seen.append([(c[0], (c[3][2] - c[3][0]) / span["size"]) for c in span["chars"]])
     if not gids:
         return None
-    try:
-        font = _wrap_cff(data, gids) if ext in ("cff", "cid") else _patch_sfnt(data, gids)
-        out = io.BytesIO()
-        font.save(out)
-        blob = out.getvalue()
-        check = fitz.Font(fontbuffer=blob)
-        chars = sorted(chr(u) for u in gids if check.has_glyph(u))
-        return (blob, "".join(chars)) if chars else None
-    except Exception:
-        return None  # unusual font program: the caller falls back to a system face
+    # The numbers a PDF uses for letters are either positions in the font or codes of
+    # the font's own, and files do not say which. The letter widths on the page do.
+    builders = [_patch_sfnt] if ext in ("ttf", "otf") else [partial(_wrap_cff, by_code=True), partial(_wrap_cff, by_code=False)]
+    for build in builders:
+        try:
+            out = io.BytesIO()
+            build(data, gids).save(out)
+            check = fitz.Font(fontbuffer=out.getvalue())
+            chars = sorted(chr(u) for u in gids if check.has_glyph(u))
+            if chars and _widths_agree(check, seen):
+                return out.getvalue(), "".join(chars)
+        except Exception:
+            continue
+    return None  # unusual font program: the caller uses a system lookalike instead
+
+
+def _widths_agree(font, seen):
+    """Whether letters in a rebuilt font are as wide as the page shows them to be."""
+    good = total = 0
+    for span in seen:
+        ratios = [w / a for u, w in span if font.has_glyph(u) and (a := font.glyph_advance(u)) > 0]
+        if not ratios:
+            continue
+        # Stretched text is fine as long as the whole piece is stretched alike.
+        usual = sorted(ratios)[len(ratios) // 2] if len(ratios) >= 5 else 1
+        total += len(ratios)
+        good += sum(min(abs(r - 1), abs(r / usual - 1)) < 0.05 for r in ratios)
+    return total > 0 and good / total > 0.9
 
 
 def _finish(fb, cmap, ascent, descent):
@@ -170,15 +194,28 @@ def _patch_sfnt(data, gids):
     return _finish(fb, cmap, asc, desc)
 
 
-def _wrap_cff(data, gids):
+def _wrap_cff(data, gids, by_code):
     fb = FontBuilder(1000, isTTF=False)
     fb.font.sfntVersion = "OTTO"  # marks the outlines as CFF
     table = newTable("CFF ")
     table.decompile(data, fb.font)
     top = table.cff.topDictIndex[0]
     order = list(top.charset)
-    if order[0] != ".notdef":
+    if order[0] != ".notdef" or (by_code and not hasattr(top, "ROS")):
         raise ValueError("unexpected glyph order")
+    if by_code:
+        names = {g: f"cid{g:05d}" for g in gids.values()}
+        cmap = {u: names[g] for u, g in gids.items() if names[g] in top.CharStrings}
+    else:
+        cmap = {u: order[g] for u, g in gids.items() if g < len(order)}
+    if hasattr(top, "ROS"):
+        # Codes of the font's own would be applied a second time by PDF viewers, so
+        # renumber the glyphs to match their positions.
+        fresh = {name: f"cid{i:05d}" if i else name for i, name in enumerate(order)}
+        cmap = {u: fresh[n] for u, n in cmap.items()}
+        top.CharStrings.charStrings = {fresh[n]: v for n, v in top.CharStrings.charStrings.items()}
+        order = list(fresh.values())
+        top.charset = order
     fb.setupGlyphOrder(order)
     fb.font["CFF "] = table
     metrics = {}
@@ -192,4 +229,4 @@ def _wrap_cff(data, gids):
         metrics[name] = (int(ex.width), 0)
     fb.setupHorizontalMetrics(metrics)
     fb.setupHorizontalHeader(ascent=900, descent=-220)
-    return _finish(fb, {u: order[g] for u, g in gids.items() if g < len(order)}, 900, -220)
+    return _finish(fb, cmap, 900, -220)

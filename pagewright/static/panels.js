@@ -1,9 +1,9 @@
 // The tool rail, the inspector, and the side panel (pages, comments, files).
 import {
-  commit, duplicateSelected, ensureLinks, h, icon, infoOf, keepFocus, measure, newId, onChange, pageBy, pageImage, removeSelected,
+  commit, duplicateSelected, ensureLinks, finishTyping, h, icon, infoOf, keepFocus, measure, newId, onChange, pageBy, pageImage, removeSelected,
   selected, state, sync, toast, ui, uploadAsset,
 } from './store.js';
-import { addObject, deletePage, endEditing, insertBlank, scrollToBox, scrollToPage, turnPage, viewCentre } from './view.js';
+import { addObject, deletePage, endEditing, insertBlank, retypeArt, scrollToBox, scrollToPage, turnPage, viewCentre } from './view.js';
 import { openSigner, savedSignatures, forgetSignature } from './sign.js';
 
 const rail = document.getElementById('rail');
@@ -39,6 +39,7 @@ const NAMES = {
 };
 
 export function setTool(tool) {
+  finishTyping();
   endEditing();
   const g = groupOf(tool);
   ui.tool = tool;
@@ -76,9 +77,9 @@ function swatches(value, colours, set, allowNone) {
 
 function textStyle(t, set) {
   const style = (key, label, tag) => h('button', { type: 'button', class: `btn${t[key] ? ' on' : ''}`, 'aria-pressed': String(!!t[key]),
-    onclick: () => set({ [key]: !t[key], fx: null }) }, h(tag, {}, label));
+    onclick: () => set({ [key]: !t[key], fx: null, sx: 1, ls: 0, ws: 0 }) }, h(tag, {}, label));
   return [
-    row('Font', h('select', { onchange: (e) => set({ family: e.target.value, fx: null }) },
+    row('Font', h('select', { onchange: (e) => set({ family: e.target.value, fx: null, sx: 1, ls: 0, ws: 0 }) },
       FAMILIES.map((f) => h('option', { value: f, selected: f === t.family }, f)))),
     row('Size', h('input', { type: 'number', min: 2, max: 300, step: 0.5, value: t.size,
       onchange: (e) => set({ size: Math.min(300, Math.max(2, +e.target.value || 12)) }) })),
@@ -132,10 +133,10 @@ function selectionPanel(s) {
         const cur = selected()?.obj;
         if (!cur) return;
         Object.assign(cur, patch);
-        if (!cur.origin) { const { fx, ...style } = patch; Object.assign(ui.opts.text, style); }
+        if (!cur.origin) { const { fx, sx, ls, ws, ...style } = patch; Object.assign(ui.opts.text, style); }
         measure(cur);
         commit();
-      }), foot(copy)];
+      }), ui.editing === o.id && hint('To move this text, drag the purple bar on its left.'), foot(copy)];
     case 'image':
       return ['Image', hint('Drag a corner to resize. Hold Shift to stretch.'),
         button('Replace image', 'image', async () => {
@@ -143,6 +144,15 @@ function selectionPanel(s) {
           const im = f && await prepareImage(f);
           if (im) set({ asset: im.asset, h: (o.w * im.h) / im.w });
         }), foot(copy)];
+    case 'art': {
+      const colours = [...new Set(o.parts.flatMap((q) => [q.fill, q.stroke]).filter(Boolean))];
+      const paint = (c) => set({ parts: o.parts.map((q) => ({ ...q, fill: q.fill && c, stroke: q.stroke && c })) });
+      return [o.letters ? 'Lettering' : 'Shape',
+        o.letters && hint('These words were saved in the PDF as a drawing, so their letters cannot be edited. Move, resize or recolour them, or type them again as real text.'),
+        o.letters && button('Replace with text', 'text', retypeArt, 'primary'),
+        !o.letters && hint('Drag to move it, or drag a corner to resize it.'),
+        colours.length === 1 && field('Colour', swatches(colours[0], INKS, paint)), foot(copy)];
+    }
     case 'whiteout':
       return ['Cover', field('Colour', swatches(o.color, COVERS, (color) => set({ color }, 'cover'))),
         ...coverChoice(o, (redact) => set({ redact }, 'cover')), foot(copy)];
@@ -206,7 +216,7 @@ function toolPanel() {
     type: 'button', class: `btn${x === t ? ' on' : ''}`, 'aria-pressed': String(x === t), onclick: () => setTool(x) }, NAMES[x])));
   switch (g) {
     case 'select':
-      return ['Select', hint('Click anything you added to change it. Double-click text in the PDF to edit it.')];
+      return ['Select', hint('Drag text, images, lines or shapes to move them. Double-click text to edit it. Hold Shift to move in a straight line.')];
     case 'text':
       return ['Text', hint('Click existing text to edit it, or click an empty spot to type something new.'),
         button('Find and replace', 'search', () => document.dispatchEvent(new Event('openfind'))),

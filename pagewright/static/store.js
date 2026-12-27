@@ -104,7 +104,7 @@ export async function uploadAsset(blob) {
 }
 
 const infoCache = new Map();
-const EMPTY = { runs: [], images: [], links: [], widgets: [], words: [], annots: [] };
+const EMPTY = { runs: [], images: [], art: [], links: [], widgets: [], words: [], annots: [] };
 const infoKey = (p) => `${p.src}:${p.index}:${p.rot}`;
 export const infoOf = (p) => (p.src ? infoCache.get(infoKey(p))?.value : EMPTY);
 export function loadInfo(p) {
@@ -122,7 +122,9 @@ export function loadInfo(p) {
 export function pageImage(p, scale) {
   if (!p.src) return null;
   const q = new URLSearchParams({ scale, rot: p.rot });
-  if (p.erase.length) q.set('erase', p.erase.map((r) => r.map((v) => +v.toFixed(2)).join(',')).join(';'));
+  const boxes = (list) => list.map((r) => r.map((v) => +v.toFixed(2)).join(',')).join(';');
+  if (p.erase.length) q.set('erase', boxes(p.erase));
+  if (p.eraseArt.length) q.set('eart', boxes(p.eraseArt));
   if (p.eraseImages.length) q.set('eimg', p.eraseImages.join(','));
   if (p.delAnnots.length) q.set('dannot', p.delAnnots.join(','));
   return `/api/docs/${p.src}/pages/${p.index}.png?${q}`;
@@ -160,6 +162,12 @@ export function keepFocus(container, redraw) {
   if (range) next.setSelectionRange?.(...range);
 }
 
+/** Finish whatever is being typed in a side field, so it is never lost by saving or moving on. */
+export function finishTyping() {
+  const el = document.activeElement;
+  if (el?.matches?.('#inspector :is(input, textarea), .widget')) el.blur();
+}
+
 export function commit() {
   const snap = JSON.stringify({ pages: state.pages, attachments: state.attachments });
   if (snap !== history[at]) {
@@ -187,7 +195,7 @@ export const markSaved = () => { savedAt = at; };
 export const pageBy = (uid) => state.pages.find((p) => p.uid === uid);
 export function makePage(props) {
   return { uid: newId(), src: null, index: 0, rot: 0, w: 595.28, h: 841.89, objects: [], erase: [],
-    eraseImages: [], delAnnots: [], widgets: {}, links: null, ...props };
+    eraseImages: [], eraseArt: [], delAnnots: [], widgets: {}, links: null, ...props };
 }
 export function linksOf(p) {
   if (p.links) return p.links;
@@ -232,6 +240,7 @@ export function duplicateSelected() {
   const o = structuredClone(s.obj);
   o.id = newId();
   delete o.origin;
+  delete o.carry;
   moveBy(o, 12, 12);
   (o.type === 'link' ? ensureLinks(s.page) : s.page.objects).push(o);
   ui.sel = { uid: s.page.uid, id: o.id };
@@ -253,6 +262,24 @@ export function moveBy(o, dx, dy) {
   else { o.x += dx; o.y += dy; }
 }
 
+// Things picked up from the PDF remember where they came from. Until one is really
+// changed it can be put back, leaving that part of the file exactly as it was.
+const looks = (o) => JSON.stringify({ ...o, id: 0, origin: 0, _caret: 0 }, (k, v) => (typeof v === 'number' ? Math.round(v * 100) / 100 : v));
+export function markOrigin(o, list, values) { o.origin = { list, values, same: looks(o) }; return o; }
+export const isUntouched = (o) => !!o.origin && looks(o) === o.origin.same;
+export function putBackUntouched() {
+  for (const p of state.pages) {
+    // Shapes first: text they carry can only go back once the shape under it has.
+    const found = p.objects.filter((x) => x.origin).sort((a, b) => !!b.carry - !!a.carry);
+    for (const o of found.filter((x) => x.origin && x.id !== ui.editing && x.id !== ui.sel?.id && isUntouched(x))) {
+      if (p.objects.some((x) => x.carry?.includes(o.id))) continue;
+      const back = o.origin.values.map(String);
+      p[o.origin.list] = p[o.origin.list].filter((v) => !back.includes(String(v)));
+      p.objects = p.objects.filter((x) => x !== o);
+    }
+  }
+}
+
 const turn = (rot, x, y) => ({ 0: [x, y], 90: [-y, x], 180: [-x, -y], 270: [y, -x] })[(rot || 0) % 360];
 export const unturn = (rot, x, y) => turn((360 - (rot || 0)) % 360, x, y);
 /** Resize keeping the corner or edge opposite (hx, hy) where it is, even when rotated. */
@@ -270,11 +297,12 @@ export function rotatePage(p, times) {
     const pt = ([x, y]) => [H - y, x];
     const rect = ([x0, y0, x1, y1]) => [H - y1, x0, H - y0, x1];
     p.erase = p.erase.map(rect);
+    p.eraseArt = p.eraseArt.map(rect);
     for (const o of [...p.objects, ...(p.links || [])]) {
       if (o.points) o.points = o.points.map(pt);
       else if (o.rects) o.rects = o.rects.map(rect);
       else if (o.type === 'note') [o.x, o.y] = [H - o.y - 20, o.x];
-      else if (['text', 'image', 'symbol'].includes(o.type)) {
+      else if (['text', 'image', 'symbol', 'art'].includes(o.type)) {
         const [cx, cy] = pt([o.x + o.w / 2, o.y + o.h / 2]);
         o.x = cx - o.w / 2; o.y = cy - o.h / 2; o.rot = ((o.rot || 0) + 90) % 360;
       } else {
@@ -317,12 +345,15 @@ export function usesEmbedded(o) {
   return !!chars && [...o.text].every((c) => c === '\n' || chars.has(c));
 }
 export function fontCss(o) {
+  return { ...faceCss(o), letterSpacing: `${(o.ls || 0) / (o.sx || 1)}px`, wordSpacing: `${(o.ws || 0) / (o.sx || 1)}px`, transform: o.sx && o.sx !== 1 ? `scaleX(${o.sx})` : '' };
+}
+function faceCss(o) {
   if (usesEmbedded(o)) return { fontFamily: `"${faceName(o.fx)}"`, fontWeight: 400, fontStyle: 'normal' };
   return { fontFamily: `"${o.family}", "Nirmala UI", "Segoe UI Symbol", sans-serif`,
     fontWeight: o.bold ? 700 : 400, fontStyle: o.italic ? 'italic' : 'normal' };
 }
 function metrics(o) {
-  const f = fontCss(o);
+  const f = faceCss(o);
   ctx.font = `${f.fontStyle} ${f.fontWeight} 100px ${f.fontFamily}`;
   ctx.fontKerning = 'none';
   const m = ctx.measureText('Hg');
@@ -331,7 +362,11 @@ function metrics(o) {
   return { k, first: (LINE * o.size - A - D) / 2 + A };
 }
 export const baselineOffset = (o) => metrics(o).first;
-export function textWidth(o, text) { const { k } = metrics(o); return ctx.measureText(text).width * k; }
+/** Width of text, including any stretch (sx), letter (ls) and word spacing (ws) taken over from the PDF. */
+export function textWidth(o, text) {
+  const { k } = metrics(o);
+  return ctx.measureText(text).width * k * (o.sx || 1) + (o.ls || 0) * [...text].length + (o.ws || 0) * (text.split(' ').length - 1);
+}
 /** Update a text object's box after its words or style change, keeping its start fixed. */
 export function measure(o) {
   const lines = o.text.split('\n');
@@ -353,7 +388,7 @@ export function exportSpec(flatten) {
     pages: state.pages.map((p) => ({
       ...p,
       objects: p.objects.map((o) => (o.type === 'text'
-        ? { ...o, lines: textLines(o), fx: usesEmbedded(o) ? o.fx : null, origin: undefined } : o)),
+        ? { ...o, lines: textLines(o), fx: usesEmbedded(o) ? o.fx : null, origin: undefined } : { ...o, origin: undefined })),
     })),
   };
 }

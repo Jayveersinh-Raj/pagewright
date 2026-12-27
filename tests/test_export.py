@@ -121,6 +121,22 @@ class ExportTest(unittest.TestCase):
         self.assertTrue(set("Compactfontsample2026") <= set(chars))
         self.assertAlmostEqual(fitz.Font(fontbuffer=blob).text_length("sample", 16), fitz.Font("tiro").text_length("sample", 16), delta=0.2)
 
+    def test_stretch_and_spacing_survive(self):
+        d = fitz.open()
+        p = d.new_page()
+        tw = fitz.TextWriter(p.rect)
+        tw.append((72, 100), "Squeezed", font=fitz.Font("helv"), fontsize=20)
+        tw.write_text(p, morph=(fitz.Point(72, 100), fitz.Matrix(0.8, 1)))
+        run = pdf_ops.page_info(fitz.open("pdf", d.tobytes()), 0)["runs"][0]
+        natural = fitz.Font("helv").text_length("Squeezed", run["size"])
+        ratio = run["ink"] / natural  # the reported size is the geometric mean of width and height
+        self.assertAlmostEqual(ratio ** 2, 0.8, delta=0.01)
+        self.assertAlmostEqual(run["size"] / ratio, 20, delta=0.1)
+        out = self.one(self.text("Wi de", sx=1.5, ls=3, ws=6, size=20))[0]
+        box = [b for b in out.get_text("blocks") if "W" in b[4]][0]
+        expected = fonts.system_font("Arial", False, False, "Wide").text_length("Wi de", 20) * 1.5 + 4 * 3 + 6
+        self.assertAlmostEqual(box[2] - box[0], expected, delta=1)
+
     def test_new_text_scripts(self):
         out = self.one(self.text("Total £5 naïve"), self.text("₹500 नमस्ते", y=450))
         text = out[0].get_text()
@@ -163,6 +179,46 @@ class ExportTest(unittest.TestCase):
             *({"type": "symbol", "symbol": s, "x": 250 + 20 * i, "y": 500, "w": 14, "h": 14, "color": RED} for i, s in enumerate(("cross", "check", "dot"))))[0]
         for x in (50, 100, 150, 200, 250, 270, 290):
             self.assertFalse(out.get_pixmap(clip=fitz.Rect(x, 500, x + 18, 540)).is_unicolor, x)
+
+    def shapes_doc(self):
+        """A shape under text, outlined lettering, and a line whose spaces use another font."""
+        d = fitz.open()
+        p = d.new_page()
+        p.draw_rect(fitz.Rect(100, 100, 300, 130), color=None, fill=(1, .3, 0))
+        p.insert_text((110, 120), "On the bar", fontsize=12, color=(1, 1, 1))
+        s = p.new_shape()
+        for i in range(40):
+            s.draw_polyline([(100 + 5 * i, 200), (103 + 5 * i, 200), (103 + 5 * i, 210), (100 + 5 * i, 200)])
+        s.finish(color=None, fill=(1, 0, 0))
+        s.commit()
+        p.draw_rect(fitz.Rect(100, 300, 300, 340), color=(0, 0, 0), width=1)
+        x = 100
+        for word in ("Labour", " ", "Charges"):
+            name = "helv" if word == " " else "hebo"
+            p.insert_text((x, 400), word, fontname=name, fontsize=12)
+            x += fitz.get_text_length(word, name, 12)
+        return d.tobytes()
+
+    def test_shapes_can_be_picked_up(self):
+        data = self.shapes_doc()
+        doc = lambda *_: fitz.open("pdf", data)
+        info = pdf_ops.page_info(doc(), 0)
+        self.assertIn("Labour Charges", [r["t"] for r in info["runs"]])
+        self.assertEqual([(a["letters"], a["hollow"]) for a in info["art"]], [(False, True), (False, False), (True, False)])
+        bar = info["art"][1]
+        self.assertGreater(next(r["z"] for r in info["runs"] if "bar" in r["t"]), bar["z"])
+        for a in info["art"]:
+            x, y, x2, y2 = a["box"]
+            o = {"type": "art", "x": x, "y": y, "w": x2 - x, "h": y2 - y, "vw": x2 - x, "vh": y2 - y, "rot": 0,
+                 "parts": pdf_ops.lift_art(doc(), 0, 0, a["box"])}
+            run = lambda objs: fitz.open("pdf", pdf_ops.Exporter(doc, None, None).run({"pages": [
+                {"uid": "p", "src": "a", "index": 0, "rot": 0, "w": 595, "h": 842, "eraseArt": [a["box"]], "objects": objs}]}))[0]
+            clip = fitz.Rect(a["box"]) + (-3, -3, 3, 3)
+            gone = run([])
+            self.assertIn("Labour", gone.get_text())
+            self.assertEqual(len(gone.get_drawings()), 2)
+            if a is not bar:  # the bar is drawn over its text here; the editor lifts that text too
+                self.assertEqual(run([o]).get_pixmap(clip=clip).samples, doc()[0].get_pixmap(clip=clip).samples)
 
     def test_markup_and_comments(self):
         r = self.info()["runs"][0]["box"]

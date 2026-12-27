@@ -1,6 +1,6 @@
 // Opening, saving, zoom and keyboard shortcuts.
 import {
-  api, canStep, commit, duplicateSelected, exportSpec, h, icon, isDirty, makePage, markSaved, onChange, removeSelected,
+  api, canStep, commit, duplicateSelected, exportSpec, finishTyping, h, icon, isDirty, makePage, markSaved, onChange, removeSelected,
   resetHistory, state, step, sync, toast, ui,
 } from './store.js';
 import { drawPages, endEditing, nudge } from './view.js';
@@ -116,6 +116,7 @@ document.addEventListener('drop', (e) => {
 
 // ------------------------------------------------------------ saving
 async function save() {
+  finishTyping();
   endEditing();
   const b = $('save');
   if (b.disabled) return;

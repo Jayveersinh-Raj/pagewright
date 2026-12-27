@@ -119,17 +119,18 @@ def info(doc_id, n):
 @app.get("/api/docs/<doc_id>/pages/<int:n>.png")
 def image(doc_id, n):
     rot, scale = rotation(), min(max(request.args.get("scale", 1.0, float), 0.1), 6)
-    erase = [[float(v) for v in r.split(",")] for r in request.args.get("erase", "").split(";") if r]
+    boxes = lambda name: [[float(v) for v in r.split(",")] for r in request.args.get(name, "").split(";") if r]
+    erase, art = boxes("erase"), boxes("eart")
     images = [int(x) for x in request.args.get("eimg", "").split(",") if x]
     annots = [int(x) for x in request.args.get("dannot", "").split(",") if x]
     key = request.full_path
     with lock:
         png = renders.get(key)
         if png is None:
-            doc = fresh(doc_id) if (rot or erase or images or annots) else shared(doc_id)
+            doc = fresh(doc_id) if (rot or erase or images or annots or art) else shared(doc_id)
             if n >= len(doc):
                 abort(404)
-            png = pdf_ops.render(doc, n, scale, rot, erase, images, annots)
+            png = pdf_ops.render(doc, n, scale, rot, erase, images, annots, art)
         remember(renders, key, png, 80)
     return Response(png, mimetype="image/png", headers={"Cache-Control": "private, max-age=86400"})
 
@@ -138,8 +139,16 @@ def image(doc_id, n):
 def grab(doc_id, n):
     b = request.get_json()
     with lock:
-        png = pdf_ops.grab_image(fresh(doc_id), n, int(b["rot"]), int(b["xref"]), b["box"])
+        png = pdf_ops.grab_images(fresh(doc_id), n, int(b["rot"]), [int(x) for x in b["xrefs"]], b["box"])
     return jsonify(id=save_asset(png))
+
+
+@app.post("/api/docs/<doc_id>/pages/<int:n>/art")
+def lift_art(doc_id, n):
+    b = request.get_json()
+    with lock:
+        parts = pdf_ops.lift_art(fresh(doc_id), n, int(b["rot"]), b["box"], b.get("erased") or ())
+    return jsonify(parts=parts)
 
 
 @app.get("/api/docs/<doc_id>/fonts/<int:xref>")
