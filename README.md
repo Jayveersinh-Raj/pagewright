@@ -45,7 +45,7 @@ The app opens at http://localhost:8765. Press Ctrl+C in its window to stop it.
 
 | To do this | Run |
 | --- | --- |
-| Start it again later | `start.bat`, or `.venv\Scripts\python run.py` |
+| Start it again later | `.\start.bat`, or `.venv\Scripts\python run.py` |
 | Use another port | `.venv\Scripts\python run.py 9000` |
 | Start without opening the browser | `.venv\Scripts\python run.py --no-browser` |
 | Get the latest version | `git pull`, then `.venv\Scripts\python -m pip install -r requirements.txt` |
